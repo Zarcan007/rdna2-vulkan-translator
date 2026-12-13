@@ -1,0 +1,73 @@
+name: Build and publish desktop installers
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependency
+        run: python -m pip install --upgrade pip -r requirements-build.txt
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Build Windows executable
+        run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name RDNA2Vulkan launcher.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: dist/RDNA2Vulkan.exe
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev python3-tk python3-venv tk-dev
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip -r requirements-build.txt
+      - name: Run tests
+        run: .venv/bin/python -m unittest discover -s tests -v
+      - name: Build Debian package
+        shell: bash
+        run: |
+          .venv/bin/python -c "import tkinter"
+          .venv/bin/python -m PyInstaller --clean --noconfirm --onefile --windowed --name rdna2-vulkan-translator launcher.py
+          VERSION="${GITHUB_REF_NAME#v}"
+          sh packaging/build_deb.sh "$VERSION" dist/rdna2-vulkan-translator dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+  release:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Publish installers to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" \
+              --title "$GITHUB_REF_NAME" --generate-notes
+          fi
